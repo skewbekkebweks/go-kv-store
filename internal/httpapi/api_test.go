@@ -1,0 +1,338 @@
+package httpapi
+
+import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/skewbekkebweks/go-kv-store/internal/kv"
+)
+
+func serveRequest(t *testing.T, handler http.Handler, method, target string, body io.Reader) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(method, target, body)
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, req)
+
+	return recorder
+}
+
+func requireStatus(t *testing.T, recorder *httptest.ResponseRecorder, expectedStatus int) {
+	t.Helper()
+
+	status := recorder.Result().StatusCode
+	if status != expectedStatus {
+		t.Fatalf("status. expected: %d, actual: %d. body=%s", expectedStatus, status, recorder.Body.String())
+	}
+}
+
+func TestGet200(t *testing.T) {
+	store := kv.NewStore()
+	if _, err := store.Set("a", "123", 0); err != nil {
+		t.Fatalf("Fixture can't be created. error: %v", err)
+	}
+
+	handler := New(store)
+	recorder := serveRequest(t, handler, http.MethodGet, "/v1/keys/a", nil)
+
+	response := recorder.Result()
+	defer response.Body.Close()
+
+	requireStatus(t, recorder, http.StatusOK)
+
+	expectedContentType := "application/json"
+	if contentType := response.Header.Get("Content-Type"); contentType != expectedContentType {
+		t.Fatalf("Content-Type. expected: %s, actual: %s", expectedContentType, contentType)
+	}
+
+	expected := getKeyResponse{
+		Key:   "a",
+		Value: "123",
+	}
+
+	var actual getKeyResponse
+	if err := json.NewDecoder(response.Body).Decode(&actual); err != nil {
+		t.Fatalf("can't decode JSON: %v", err)
+	}
+	if expected != actual {
+		t.Fatalf("expected: %v, actual: %v", expected, actual)
+	}
+}
+
+func TestGet404(t *testing.T) {
+	store := kv.NewStore()
+
+	handler := New(store)
+	recorder := serveRequest(t, handler, http.MethodGet, "/v1/keys/a", nil)
+
+	response := recorder.Result()
+	defer response.Body.Close()
+
+	requireStatus(t, recorder, http.StatusNotFound)
+
+	expectedContentType := "application/json"
+	if contentType := response.Header.Get("Content-Type"); contentType != expectedContentType {
+		t.Fatalf("Content-Type. expected: %s, actual: %s", expectedContentType, contentType)
+	}
+
+	expected := errorResponse{
+		Code:    "NOT_FOUND",
+		Message: "key not found",
+	}
+
+	var actual errorResponse
+	if err := json.NewDecoder(response.Body).Decode(&actual); err != nil {
+		t.Fatalf("can't decode JSON: %v", err)
+	}
+	if expected != actual {
+		t.Fatalf("expected: %v, actual: %v", expected, actual)
+	}
+}
+
+func TestPut201(t *testing.T) {
+	store := kv.NewStore()
+
+	handler := New(store)
+
+	request := putKeyRequest{
+		Value:      "123",
+		TTLSeconds: 0,
+	}
+	body, err := json.Marshal(request)
+	if err != nil {
+		t.Fatalf("Request can't be created. error: %v", err)
+	}
+
+	recorder := serveRequest(t, handler, http.MethodPut, "/v1/keys/a", bytes.NewReader(body))
+
+	response := recorder.Result()
+	defer response.Body.Close()
+
+	requireStatus(t, recorder, http.StatusCreated)
+
+	recorder = serveRequest(t, handler, http.MethodGet, "/v1/keys/a", nil)
+
+	response = recorder.Result()
+	defer response.Body.Close()
+
+	requireStatus(t, recorder, http.StatusOK)
+
+	expectedContentType := "application/json"
+	if contentType := response.Header.Get("Content-Type"); contentType != expectedContentType {
+		t.Fatalf("Content-Type. expected: %s, actual: %s", expectedContentType, contentType)
+	}
+
+	expected := getKeyResponse{
+		Key:   "a",
+		Value: "123",
+	}
+
+	var actual getKeyResponse
+	if err := json.NewDecoder(response.Body).Decode(&actual); err != nil {
+		t.Fatalf("can't decode JSON: %v", err)
+	}
+	if expected != actual {
+		t.Fatalf("expected: %v, actual: %v", expected, actual)
+	}
+}
+
+func TestPut200(t *testing.T) {
+	store := kv.NewStore()
+	if _, err := store.Set("a", "123", 0); err != nil {
+		t.Fatalf("Fixture can't be created. error: %v", err)
+	}
+
+	handler := New(store)
+
+	request := putKeyRequest{
+		Value:      "1234",
+		TTLSeconds: 0,
+	}
+	body, err := json.Marshal(request)
+	if err != nil {
+		t.Fatalf("Request can't be created. error: %v", err)
+	}
+
+	recorder := serveRequest(t, handler, http.MethodPut, "/v1/keys/a", bytes.NewReader(body))
+
+	response := recorder.Result()
+	defer response.Body.Close()
+
+	requireStatus(t, recorder, http.StatusOK)
+
+	recorder = serveRequest(t, handler, http.MethodGet, "/v1/keys/a", nil)
+
+	response = recorder.Result()
+	defer response.Body.Close()
+
+	requireStatus(t, recorder, http.StatusOK)
+
+	expectedContentType := "application/json"
+	if contentType := response.Header.Get("Content-Type"); contentType != expectedContentType {
+		t.Fatalf("Content-Type. expected: %s, actual: %s", expectedContentType, contentType)
+	}
+
+	expected := getKeyResponse{
+		Key:   "a",
+		Value: "1234",
+	}
+
+	var actual getKeyResponse
+	if err := json.NewDecoder(response.Body).Decode(&actual); err != nil {
+		t.Fatalf("can't decode JSON: %v", err)
+	}
+	if expected != actual {
+		t.Fatalf("expected: %v, actual: %v", expected, actual)
+	}
+}
+
+func TestPut422(t *testing.T) {
+	store := kv.NewStore()
+	if _, err := store.Set("a", "123", 0); err != nil {
+		t.Fatalf("Fixture can't be created. error: %v", err)
+	}
+
+	handler := New(store)
+
+	request := putKeyRequest{
+		Value:      "1234",
+		TTLSeconds: -1,
+	}
+	body, err := json.Marshal(request)
+	if err != nil {
+		t.Fatalf("Request can't be created. error: %v", err)
+	}
+
+	recorder := serveRequest(t, handler, http.MethodPut, "/v1/keys/a", bytes.NewReader(body))
+
+	response := recorder.Result()
+	defer response.Body.Close()
+
+	requireStatus(t, recorder, http.StatusUnprocessableEntity)
+
+	recorder = serveRequest(t, handler, http.MethodGet, "/v1/keys/a", nil)
+
+	response = recorder.Result()
+	defer response.Body.Close()
+
+	requireStatus(t, recorder, http.StatusOK)
+
+	expectedContentType := "application/json"
+	if contentType := response.Header.Get("Content-Type"); contentType != expectedContentType {
+		t.Fatalf("Content-Type. expected: %s, actual: %s", expectedContentType, contentType)
+	}
+
+	expected := getKeyResponse{
+		Key:   "a",
+		Value: "123",
+	}
+
+	var actual getKeyResponse
+	if err := json.NewDecoder(response.Body).Decode(&actual); err != nil {
+		t.Fatalf("can't decode JSON: %v", err)
+	}
+	if expected != actual {
+		t.Fatalf("expected: %v, actual: %v", expected, actual)
+	}
+}
+
+func TestPut400(t *testing.T) {
+	store := kv.NewStore()
+	if _, err := store.Set("a", "123", 0); err != nil {
+		t.Fatalf("Fixture can't be created. error: %v", err)
+	}
+
+	handler := New(store)
+
+	request := struct {
+		Value      string `json:"value"`
+		TTLSeconds int    `json:"ttl_seconds"`
+		Extra      int    `json:"extra"`
+	}{
+		Value:      "1234",
+		TTLSeconds: 0,
+		Extra:      0,
+	}
+	body, err := json.Marshal(request)
+	if err != nil {
+		t.Fatalf("Request can't be created. error: %v", err)
+	}
+
+	recorder := serveRequest(t, handler, http.MethodPut, "/v1/keys/a", bytes.NewReader(body))
+
+	response := recorder.Result()
+	defer response.Body.Close()
+
+	requireStatus(t, recorder, http.StatusBadRequest)
+}
+
+func TestPut413(t *testing.T) {
+	store := kv.NewStore()
+	if _, err := store.Set("a", "123", 0); err != nil {
+		t.Fatalf("Fixture can't be created. error: %v", err)
+	}
+
+	handler := New(store)
+
+	request := putKeyRequest{
+		Value:      strings.Repeat("a", maxBodySize),
+		TTLSeconds: 0,
+	}
+	body, err := json.Marshal(request)
+	if err != nil {
+		t.Fatalf("Request can't be created. error: %v", err)
+	}
+
+	recorder := serveRequest(t, handler, http.MethodPut, "/v1/keys/a", bytes.NewReader(body))
+
+	response := recorder.Result()
+	defer response.Body.Close()
+
+	requireStatus(t, recorder, http.StatusRequestEntityTooLarge)
+}
+
+func TestDelete(t *testing.T) {
+	store := kv.NewStore()
+	if _, err := store.Set("a", "123", 0); err != nil {
+		t.Fatalf("Fixture can't be created. error: %v", err)
+	}
+
+	handler := New(store)
+
+	recorder := serveRequest(t, handler, http.MethodDelete, "/v1/keys/a", nil)
+	response := recorder.Result()
+	defer response.Body.Close()
+	requireStatus(t, recorder, http.StatusNoContent)
+
+	recorder = serveRequest(t, handler, http.MethodGet, "/v1/keys/a", nil)
+	response = recorder.Result()
+	defer response.Body.Close()
+	requireStatus(t, recorder, http.StatusNotFound)
+
+	expectedContentType := "application/json"
+	if contentType := response.Header.Get("Content-Type"); contentType != expectedContentType {
+		t.Fatalf("Content-Type. expected: %s, actual: %s", expectedContentType, contentType)
+	}
+
+	expected := errorResponse{
+		Code:    "NOT_FOUND",
+		Message: "key not found",
+	}
+
+	var actual errorResponse
+	if err := json.NewDecoder(response.Body).Decode(&actual); err != nil {
+		t.Fatalf("can't decode JSON: %v", err)
+	}
+	if expected != actual {
+		t.Fatalf("expected: %v, actual: %v", expected, actual)
+	}
+
+	recorder = serveRequest(t, handler, http.MethodDelete, "/v1/keys/a", nil)
+	response = recorder.Result()
+	defer response.Body.Close()
+	requireStatus(t, recorder, http.StatusNoContent)
+}
