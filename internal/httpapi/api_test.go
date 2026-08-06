@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -335,4 +336,129 @@ func TestDelete(t *testing.T) {
 	response = recorder.Result()
 	defer response.Body.Close()
 	requireStatus(t, recorder, http.StatusNoContent)
+}
+
+func TestPatchExpiration204(t *testing.T) {
+	store := kv.NewStore()
+	if _, err := store.Set("a", "123", 0); err != nil {
+		t.Fatalf("Fixture can't be created. error: %v", err)
+	}
+
+	handler := New(store)
+
+	request := patchKeyExpirationRequest{
+		TTLSeconds: 100,
+	}
+	body, err := json.Marshal(request)
+	if err != nil {
+		t.Fatalf("Request can't be created. error: %v", err)
+	}
+
+	recorder := serveRequest(t, handler, http.MethodPatch, "/v1/keys/a/expiration", bytes.NewReader(body))
+	response := recorder.Result()
+	defer response.Body.Close()
+	requireStatus(t, recorder, http.StatusNoContent)
+}
+
+func TestPatchExpiration404(t *testing.T) {
+	store := kv.NewStore()
+
+	handler := New(store)
+
+	request := patchKeyExpirationRequest{
+		TTLSeconds: 100,
+	}
+	body, err := json.Marshal(request)
+	if err != nil {
+		t.Fatalf("Request can't be created. error: %v", err)
+	}
+
+	recorder := serveRequest(t, handler, http.MethodPatch, "/v1/keys/a/expiration", bytes.NewReader(body))
+	response := recorder.Result()
+	defer response.Body.Close()
+	requireStatus(t, recorder, http.StatusNotFound)
+
+	expectedContentType := "application/json"
+	if contentType := response.Header.Get("Content-Type"); contentType != expectedContentType {
+		t.Fatalf("Content-Type. expected: %s, actual: %s", expectedContentType, contentType)
+	}
+
+	expected := errorResponse{
+		Code:    "NOT_FOUND",
+		Message: "key not found",
+	}
+
+	var actual errorResponse
+	if err := json.NewDecoder(response.Body).Decode(&actual); err != nil {
+		t.Fatalf("can't decode JSON: %v", err)
+	}
+	if expected != actual {
+		t.Fatalf("expected: %v, actual: %v", expected, actual)
+	}
+}
+
+func TestPatchExpiration422(t *testing.T) {
+	store := kv.NewStore()
+	if _, err := store.Set("a", "123", 0); err != nil {
+		t.Fatalf("Fixture can't be created. error: %v", err)
+	}
+
+	handler := New(store)
+
+	request := patchKeyExpirationRequest{
+		TTLSeconds: -1,
+	}
+	body, err := json.Marshal(request)
+	if err != nil {
+		t.Fatalf("Request can't be created. error: %v", err)
+	}
+
+	recorder := serveRequest(t, handler, http.MethodPatch, "/v1/keys/a/expiration", bytes.NewReader(body))
+	response := recorder.Result()
+	defer response.Body.Close()
+	requireStatus(t, recorder, http.StatusUnprocessableEntity)
+}
+
+func TestGetKeys(t *testing.T) {
+	store := kv.NewStore()
+	if _, err := store.Set("abcd", "123", 0); err != nil {
+		t.Fatalf("Fixture can't be created. error: %v", err)
+	}
+	if _, err := store.Set("abd", "123", 0); err != nil {
+		t.Fatalf("Fixture can't be created. error: %v", err)
+	}
+	if _, err := store.Set("abe", "123", 0); err != nil {
+		t.Fatalf("Fixture can't be created. error: %v", err)
+	}
+	if _, err := store.Set("acd", "123", 0); err != nil {
+		t.Fatalf("Fixture can't be created. error: %v", err)
+	}
+
+	handler := New(store)
+	recorder := serveRequest(t, handler, http.MethodGet, "/v1/keys?prefix=ab&limit=2", nil)
+
+	response := recorder.Result()
+	defer response.Body.Close()
+
+	requireStatus(t, recorder, http.StatusOK)
+
+	expectedContentType := "application/json"
+	if contentType := response.Header.Get("Content-Type"); contentType != expectedContentType {
+		t.Fatalf("Content-Type. expected: %s, actual: %s", expectedContentType, contentType)
+	}
+
+	expected := getKeysResponse{
+		Keys: []string{
+			"abcd",
+			"abd",
+		},
+	}
+
+	var actual getKeysResponse
+	if err := json.NewDecoder(response.Body).Decode(&actual); err != nil {
+		t.Fatalf("can't decode JSON: %v", err)
+	}
+	if !reflect.DeepEqual(expected, actual) {
+		t.Fatalf("expected: %v, actual: %v", expected, actual)
+	}
 }

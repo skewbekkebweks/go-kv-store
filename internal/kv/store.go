@@ -60,7 +60,7 @@ func (s *Store) Delete(key string) bool {
 
 func (s *Store) Keys(prefix string, limit int) []string {
 	now := s.now()
-	var res []string
+	res := make([]string, 0)
 	for key := range s.data {
 		s.deleteIfExpired(key, now)
 		if _, ok := s.data[key]; !ok {
