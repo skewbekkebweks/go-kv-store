@@ -1,8 +1,11 @@
 package kv
 
 import (
+	"context"
 	"math"
+	"math/rand"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 )
@@ -166,5 +169,74 @@ func TestExpire(t *testing.T) {
 	}
 	if updated {
 		t.Fatal("expected updated == false")
+	}
+}
+
+func TestConcurrentAccess(t *testing.T) {
+	s := NewStore()
+
+	keys := []string{"a", "b", "c", "d"}
+	values := []string{"1", "2", "3", "4"}
+	nGoroutines := 10
+
+	var wg sync.WaitGroup
+
+	for i := 0; i < nGoroutines; i++ {
+		wg.Go(func() {
+			for j := 0; j < 100; j++ {
+				_, err := s.Set(keys[rand.Intn(len(keys))], values[rand.Intn(len(values))], 0)
+				if err != nil {
+					t.Errorf("expected err == nil. err=%v", err)
+					return
+				}
+				s.Get(keys[rand.Intn(len(keys))])
+				s.Delete(keys[rand.Intn(len(keys))])
+				s.Keys(keys[rand.Intn(len(keys))], 1)
+				s.Expire(keys[rand.Intn(len(keys))], 0)
+			}
+		})
+	}
+
+	wg.Wait()
+}
+
+func TestRunCleanupStopsOnCancel(t *testing.T) {
+	s := NewStore()
+
+	ctx, cancel := context.WithCancel(context.Background())
+
+	done := make(chan struct{})
+	go func() {
+		s.RunCleanup(ctx, time.Second)
+		close(done)
+	}()
+
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatalf("RunCleanup didn't stop")
+	}
+}
+
+func TestCleanup(t *testing.T) {
+	i := 0
+	now := func() time.Time {
+		return time.Time{}.Add(time.Duration(i) * time.Second)
+	}
+	s := newStore(now)
+
+	s.Set("a", "123", time.Second)
+	s.Set("b", "123", 2*time.Second)
+	s.Set("c", "123", 3*time.Second)
+	i += 1
+	s.cleanup()
+	if len(s.data) != 2 {
+		t.Fatalf("len(s.data). expected: 2, actual: %d", len(s.data))
+	}
+	i += 1
+	s.cleanup()
+	if len(s.data) != 1 {
+		t.Fatalf("len(s.data). expected: 1, actual: %d", len(s.data))
 	}
 }

@@ -1,9 +1,11 @@
 package kv
 
 import (
+	"context"
 	"errors"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -17,6 +19,7 @@ type entry struct {
 type Store struct {
 	data map[string]entry
 	now  func() time.Time
+	mu   sync.Mutex
 }
 
 func NewStore() *Store {
@@ -32,6 +35,8 @@ func (s *Store) Set(key, value string, ttl time.Duration) (bool, error) {
 	if ttl < 0 {
 		return false, ErrInvalidTTL
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	now := s.now()
 	s.deleteIfExpired(key, now)
 	_, ok := s.data[key]
@@ -45,6 +50,8 @@ func (s *Store) Set(key, value string, ttl time.Duration) (bool, error) {
 
 // Get returns true if the key exists and false otherwise.
 func (s *Store) Get(key string) (string, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.deleteIfExpired(key, s.now())
 	value, ok := s.data[key]
 	return value.value, ok
@@ -52,6 +59,8 @@ func (s *Store) Get(key string) (string, bool) {
 
 // Delete returns true if the key existed and false otherwise.
 func (s *Store) Delete(key string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.deleteIfExpired(key, s.now())
 	_, ok := s.data[key]
 	delete(s.data, key)
@@ -59,6 +68,7 @@ func (s *Store) Delete(key string) bool {
 }
 
 func (s *Store) Keys(prefix string, limit int) []string {
+	s.mu.Lock()
 	now := s.now()
 	res := make([]string, 0)
 	for key := range s.data {
@@ -70,6 +80,7 @@ func (s *Store) Keys(prefix string, limit int) []string {
 			res = append(res, key)
 		}
 	}
+	s.mu.Unlock()
 
 	sort.Strings(res)
 	limit = min(len(res), max(0, limit))
@@ -81,6 +92,8 @@ func (s *Store) Expire(key string, ttl time.Duration) (bool, error) {
 	if ttl < 0 {
 		return false, ErrInvalidTTL
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	now := s.now()
 	s.deleteIfExpired(key, now)
 	item, ok := s.data[key]
@@ -96,6 +109,20 @@ func (s *Store) Expire(key string, ttl time.Duration) (bool, error) {
 	return true, nil
 }
 
+func (s *Store) RunCleanup(ctx context.Context, interval time.Duration) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ticker.C:
+			s.cleanup()
+		case <-ctx.Done():
+			return
+		}
+	}
+}
+
 func (s *Store) deleteIfExpired(key string, now time.Time) {
 	value, ok := s.data[key]
 	if !ok {
@@ -103,5 +130,14 @@ func (s *Store) deleteIfExpired(key string, now time.Time) {
 	}
 	if !value.expiresAt.IsZero() && !now.Before(value.expiresAt) {
 		delete(s.data, key)
+	}
+}
+
+func (s *Store) cleanup() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := s.now()
+	for key := range s.data {
+		s.deleteIfExpired(key, now)
 	}
 }
