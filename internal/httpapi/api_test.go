@@ -51,8 +51,9 @@ func TestGet200(t *testing.T) {
 	}
 
 	expected := getKeyResponse{
-		Key:   "a",
-		Value: "123",
+		Key:     "a",
+		Value:   "123",
+		Version: 1,
 	}
 
 	var actual getKeyResponse
@@ -128,8 +129,9 @@ func TestPut201(t *testing.T) {
 	}
 
 	expected := getKeyResponse{
-		Key:   "a",
-		Value: "123",
+		Key:     "a",
+		Value:   "123",
+		Version: 1,
 	}
 
 	var actual getKeyResponse
@@ -178,11 +180,55 @@ func TestPut200(t *testing.T) {
 	}
 
 	expected := getKeyResponse{
-		Key:   "a",
-		Value: "1234",
+		Key:     "a",
+		Value:   "1234",
+		Version: 2,
 	}
 
 	var actual getKeyResponse
+	if err := json.NewDecoder(response.Body).Decode(&actual); err != nil {
+		t.Fatalf("can't decode JSON: %v", err)
+	}
+	if expected != actual {
+		t.Fatalf("expected: %v, actual: %v", expected, actual)
+	}
+
+	var expectedVersion uint64 = 2
+	request = putKeyRequest{
+		Value:           "12345",
+		TTLSeconds:      0,
+		ExpectedVersion: &expectedVersion,
+	}
+	body, err = json.Marshal(request)
+	if err != nil {
+		t.Fatalf("Request can't be created. error: %v", err)
+	}
+
+	recorder = serveRequest(t, handler, http.MethodPut, "/v1/keys/a", bytes.NewReader(body))
+
+	response = recorder.Result()
+	defer response.Body.Close()
+
+	requireStatus(t, recorder, http.StatusOK)
+
+	recorder = serveRequest(t, handler, http.MethodGet, "/v1/keys/a", nil)
+
+	response = recorder.Result()
+	defer response.Body.Close()
+
+	requireStatus(t, recorder, http.StatusOK)
+
+	expectedContentType = "application/json"
+	if contentType := response.Header.Get("Content-Type"); contentType != expectedContentType {
+		t.Fatalf("Content-Type. expected: %s, actual: %s", expectedContentType, contentType)
+	}
+
+	expected = getKeyResponse{
+		Key:     "a",
+		Value:   "12345",
+		Version: 3,
+	}
+
 	if err := json.NewDecoder(response.Body).Decode(&actual); err != nil {
 		t.Fatalf("can't decode JSON: %v", err)
 	}
@@ -228,8 +274,9 @@ func TestPut422(t *testing.T) {
 	}
 
 	expected := getKeyResponse{
-		Key:   "a",
-		Value: "123",
+		Key:     "a",
+		Value:   "123",
+		Version: 1,
 	}
 
 	var actual getKeyResponse
@@ -294,6 +341,76 @@ func TestPut413(t *testing.T) {
 	defer response.Body.Close()
 
 	requireStatus(t, recorder, http.StatusRequestEntityTooLarge)
+}
+
+func TestPut409(t *testing.T) {
+	store := kv.NewStore()
+	if _, err := store.Set("a", "123", 0); err != nil {
+		t.Fatalf("Fixture can't be created. error: %v", err)
+	}
+
+	handler := New(store)
+
+	var expectedVersion uint64 = 0
+	request := putKeyRequest{
+		Value:           "1234",
+		TTLSeconds:      0,
+		ExpectedVersion: &expectedVersion,
+	}
+	body, err := json.Marshal(request)
+	if err != nil {
+		t.Fatalf("Request can't be created. error: %v", err)
+	}
+
+	recorder := serveRequest(t, handler, http.MethodPut, "/v1/keys/a", bytes.NewReader(body))
+
+	response := recorder.Result()
+	defer response.Body.Close()
+
+	requireStatus(t, recorder, http.StatusConflict)
+
+	expectedContentType := "application/json"
+	if contentType := response.Header.Get("Content-Type"); contentType != expectedContentType {
+		t.Fatalf("Content-Type. expected: %s, actual: %s", expectedContentType, contentType)
+	}
+
+	expectedError := errorResponse{
+		Code:    "VERSION_CONFLICT",
+		Message: "incorrect version",
+	}
+
+	var actualError errorResponse
+	if err := json.NewDecoder(response.Body).Decode(&actualError); err != nil {
+		t.Fatalf("can't decode JSON: %v", err)
+	}
+	if expectedError != actualError {
+		t.Fatalf("expected: %v, actual: %v", expectedError, actualError)
+	}
+
+	recorder = serveRequest(t, handler, http.MethodGet, "/v1/keys/a", nil)
+
+	response = recorder.Result()
+	defer response.Body.Close()
+
+	requireStatus(t, recorder, http.StatusOK)
+
+	if contentType := response.Header.Get("Content-Type"); contentType != expectedContentType {
+		t.Fatalf("Content-Type. expected: %s, actual: %s", expectedContentType, contentType)
+	}
+
+	expected := getKeyResponse{
+		Key:     "a",
+		Value:   "123",
+		Version: 1,
+	}
+
+	var actual getKeyResponse
+	if err := json.NewDecoder(response.Body).Decode(&actual); err != nil {
+		t.Fatalf("can't decode JSON: %v", err)
+	}
+	if expected != actual {
+		t.Fatalf("expected: %v, actual: %v", expected, actual)
+	}
 }
 
 func TestDelete(t *testing.T) {

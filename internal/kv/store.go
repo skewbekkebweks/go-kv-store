@@ -9,17 +9,22 @@ import (
 	"time"
 )
 
-var ErrInvalidTTL = errors.New("ttl < 0")
+var (
+	ErrInvalidTTL      = errors.New("ttl < 0")
+	ErrVersionConflict = errors.New("version conflict")
+)
 
-type entry struct {
-	value     string
-	expiresAt time.Time
+type Record struct {
+	Value     string
+	Version   uint64
+	ExpiresAt time.Time
 }
 
 type Store struct {
-	data map[string]entry
-	now  func() time.Time
-	mu   sync.Mutex
+	data        map[string]Record
+	now         func() time.Time
+	mu          sync.Mutex
+	lastVersion uint64
 }
 
 func NewStore() *Store {
@@ -27,7 +32,7 @@ func NewStore() *Store {
 }
 
 func newStore(now func() time.Time) *Store {
-	return &Store{data: make(map[string]entry), now: now}
+	return &Store{data: make(map[string]Record), now: now}
 }
 
 // Set returns true if the key was created and false if it was updated.
@@ -40,21 +45,44 @@ func (s *Store) Set(key, value string, ttl time.Duration) (bool, error) {
 	now := s.now()
 	s.deleteIfExpired(key, now)
 	_, ok := s.data[key]
-	if ttl == 0 {
-		s.data[key] = entry{value: value, expiresAt: time.Time{}}
-	} else {
-		s.data[key] = entry{value: value, expiresAt: now.Add(ttl)}
+	return s.setLocked(key, value, ttl, now, ok), nil
+}
+
+// SetIfVersion returns true if the key was created and false if it was updated.
+func (s *Store) SetIfVersion(key, value string, ttl time.Duration, expectedVersion uint64) (bool, error) {
+	if ttl < 0 {
+		return false, ErrInvalidTTL
 	}
-	return !ok, nil
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := s.now()
+	s.deleteIfExpired(key, now)
+	item, ok := s.data[key]
+	if (ok && item.Version != expectedVersion) || (!ok && expectedVersion != 0) {
+		return false, ErrVersionConflict
+	}
+	return s.setLocked(key, value, ttl, now, ok), nil
+}
+
+func (s *Store) setLocked(key, value string, ttl time.Duration, now time.Time, ok bool) bool {
+	s.lastVersion++
+	var expiresAt time.Time
+	if ttl == 0 {
+		expiresAt = time.Time{}
+	} else {
+		expiresAt = now.Add(ttl)
+	}
+	s.data[key] = Record{Value: value, Version: s.lastVersion, ExpiresAt: expiresAt}
+	return !ok
 }
 
 // Get returns true if the key exists and false otherwise.
-func (s *Store) Get(key string) (string, bool) {
+func (s *Store) Get(key string) (Record, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.deleteIfExpired(key, s.now())
 	value, ok := s.data[key]
-	return value.value, ok
+	return value, ok
 }
 
 // Delete returns true if the key existed and false otherwise.
@@ -100,10 +128,12 @@ func (s *Store) Expire(key string, ttl time.Duration) (bool, error) {
 	if !ok {
 		return false, nil
 	}
+	s.lastVersion++
+	item.Version = s.lastVersion
 	if ttl == 0 {
-		item.expiresAt = time.Time{}
+		item.ExpiresAt = time.Time{}
 	} else {
-		item.expiresAt = now.Add(ttl)
+		item.ExpiresAt = now.Add(ttl)
 	}
 	s.data[key] = item
 	return true, nil
@@ -128,7 +158,7 @@ func (s *Store) deleteIfExpired(key string, now time.Time) {
 	if !ok {
 		return
 	}
-	if !value.expiresAt.IsZero() && !now.Before(value.expiresAt) {
+	if !value.ExpiresAt.IsZero() && !now.Before(value.ExpiresAt) {
 		delete(s.data, key)
 	}
 }

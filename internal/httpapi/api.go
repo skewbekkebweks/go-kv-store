@@ -24,13 +24,16 @@ type api struct {
 }
 
 type getKeyResponse struct {
-	Key   string `json:"key"`
-	Value string `json:"value"`
+	Key       string     `json:"key"`
+	Value     string     `json:"value"`
+	Version   uint64     `json:"version"`
+	ExpiresAt *time.Time `json:"expires_at,omitempty"`
 }
 
 type putKeyRequest struct {
-	Value      string `json:"value"`
-	TTLSeconds int64  `json:"ttl_seconds"`
+	Value           string  `json:"value"`
+	TTLSeconds      int64   `json:"ttl_seconds"`
+	ExpectedVersion *uint64 `json:"expected_version,omitempty"`
 }
 
 type patchKeyExpirationRequest struct {
@@ -89,9 +92,15 @@ func (a *api) getKey(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	var expiresAtPtr *time.Time
+	if !value.ExpiresAt.IsZero() {
+		expiresAtPtr = &value.ExpiresAt
+	}
 	if err := writeJSON(w, http.StatusOK, getKeyResponse{
-		Key:   key,
-		Value: value,
+		Key:       key,
+		Value:     value.Value,
+		Version:   value.Version,
+		ExpiresAt: expiresAtPtr,
 	}); err != nil {
 		log.Printf("write success response: %v", err)
 	}
@@ -122,10 +131,22 @@ func (a *api) putKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	created, err := a.store.Set(key, body.Value, time.Duration(body.TTLSeconds)*time.Second)
+	var (
+		created bool
+		err     error
+	)
+	if body.ExpectedVersion == nil {
+		created, err = a.store.Set(key, body.Value, time.Duration(body.TTLSeconds)*time.Second)
+	} else {
+		created, err = a.store.SetIfVersion(key, body.Value, time.Duration(body.TTLSeconds)*time.Second, *body.ExpectedVersion)
+	}
 	if err != nil {
 		if errors.Is(err, kv.ErrInvalidTTL) {
 			if err := writeError(w, http.StatusUnprocessableEntity, "INVALID_TTL", "ttl_seconds should be in [0, 31536000]"); err != nil {
+				log.Printf("write error response: %v", err)
+			}
+		} else if errors.Is(err, kv.ErrVersionConflict) {
+			if err := writeError(w, http.StatusConflict, "VERSION_CONFLICT", "incorrect version"); err != nil {
 				log.Printf("write error response: %v", err)
 			}
 		} else {

@@ -2,10 +2,12 @@ package kv
 
 import (
 	"context"
+	"errors"
 	"math"
 	"math/rand"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -36,6 +38,102 @@ func TestSet(t *testing.T) {
 	}
 }
 
+func TestSetIfVersion(t *testing.T) {
+	s := NewStore()
+	ret, err := s.SetIfVersion("a", "123", 0, 0)
+	if err != nil {
+		t.Fatalf("err. expected: nil, actual: %v", err)
+	}
+	if !ret {
+		t.Fatalf("ret. extected: true, actual: %t", ret)
+	}
+
+	ret, err = s.SetIfVersion("a", "123", 0, 0)
+	if err != ErrVersionConflict {
+		t.Fatalf("err. expected: \"version conflict\", actual: %v", err)
+	}
+	if ret {
+		t.Fatalf("ret. extected: false, actual: %t", ret)
+	}
+
+	ret, err = s.SetIfVersion("a", "1234", 0, 1)
+	if err != nil {
+		t.Fatalf("err. expected: nil, actual: %v", err)
+	}
+	if ret {
+		t.Fatalf("ret. extected: false, actual: %t", ret)
+	}
+
+	value, _ := s.Get("a")
+	if value.Value != "1234" {
+		t.Fatalf("value.Value. expected: \"1234\", actual: %s", value.Value)
+	}
+	if value.Version != 2 {
+		t.Fatalf("value.Version. expected: 2, actual: %d", value.Version)
+	}
+
+	ret, err = s.SetIfVersion("a", "123", 0, 100)
+	if err != ErrVersionConflict {
+		t.Fatalf("err. expected: \"version conflict\", actual: %v", err)
+	}
+	if ret {
+		t.Fatalf("ret. extected: false, actual: %t", ret)
+	}
+	if value, _ := s.Get("a"); value.Value != "1234" {
+		t.Fatalf("value.Value. expected: \"1234\", actual: %s", value.Value)
+	}
+
+	ret, err = s.SetIfVersion("b", "123", 0, 1)
+	if err != ErrVersionConflict {
+		t.Fatalf("err. expected: \"version conflict\", actual: %v", err)
+	}
+	if ret {
+		t.Fatalf("ret. extected: false, actual: %t", ret)
+	}
+	if _, ok := s.Get("b"); ok {
+		t.Fatalf("ok. expected: false, actual: %t", ok)
+	}
+}
+
+func TestSetIfVersionConcurrent(t *testing.T) {
+	s := NewStore()
+	s.Set("a", "123", 0)
+
+	var (
+		counterNilError        atomic.Int32
+		counterVersionConflict atomic.Int32
+		wg                     sync.WaitGroup
+	)
+
+	n := 10
+	for i := 0; i < n; i++ {
+		wg.Go(func() {
+			_, err := s.SetIfVersion("a", "1234", 0, 1)
+			if err == nil {
+				counterNilError.Add(1)
+			} else if errors.Is(err, ErrVersionConflict) {
+				counterVersionConflict.Add(1)
+			}
+		})
+	}
+	wg.Wait()
+
+	if counterNilError.Load() != 1 {
+		t.Fatalf("counter. expected: 1, actual: %d", counterNilError.Load())
+	}
+	if counterVersionConflict.Load() != int32(n-1) {
+		t.Fatalf("counter. expected: %d, actual: %d", n-1, counterVersionConflict.Load())
+	}
+
+	value, _ := s.Get("a")
+	if value.Value != "1234" {
+		t.Fatalf("value.Value. expected: \"1234\", actual: %s", value.Value)
+	}
+	if value.Version != 2 {
+		t.Fatalf("value.Version. expected: 2, actual: %d", value.Version)
+	}
+}
+
 func TestGet(t *testing.T) {
 	tests := []struct {
 		name   string
@@ -54,7 +152,7 @@ func TestGet(t *testing.T) {
 		test := test
 		t.Run(test.name, func(t *testing.T) {
 			output, ret := s.Get(test.input)
-			if output != test.output || ret != test.ret {
+			if output.Value != test.output || ret != test.ret {
 				t.Fatalf("(%v, %v) != (%v, %v)", output, ret, test.output, test.ret)
 			}
 		})
