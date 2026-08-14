@@ -3,30 +3,25 @@ package main
 import (
 	"context"
 	"log"
-	"net/http"
-	"sync"
-	"time"
+	"os"
+	"os/signal"
+	"syscall"
 
-	"github.com/skewbekkebweks/go-kv-store/internal/httpapi"
-	"github.com/skewbekkebweks/go-kv-store/internal/kv"
+	"github.com/skewbekkebweks/go-kv-store/internal/app"
+	"github.com/skewbekkebweks/go-kv-store/internal/config"
 )
 
 func main() {
-	store := kv.NewStore()
+	ctx, stop := signal.NotifyContext(
+		context.Background(),
+		os.Interrupt,
+		syscall.SIGTERM,
+	)
+	defer stop()
+	cfg := config.Default()
 
-	ctx, cancel := context.WithCancel(context.Background())
-
-	var wg sync.WaitGroup
-
-	wg.Go(func() { store.RunCleanup(ctx, time.Second) })
-
-	handler := httpapi.New(store)
-	err := http.ListenAndServe(":8080", handler)
-
-	cancel()
-	wg.Wait()
-
+	err := app.Run(ctx, cfg)
 	if err != nil {
-		log.Fatalf("HTTP server failed: %v", err)
+		log.Fatalf("error: %v", err)
 	}
 }

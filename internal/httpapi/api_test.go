@@ -579,3 +579,41 @@ func TestGetKeys(t *testing.T) {
 		t.Fatalf("expected: %v, actual: %v", expected, actual)
 	}
 }
+
+func TestStats(t *testing.T) {
+	store := kv.NewStore()
+	if _, err := store.Set("a", "123", 0); err != nil {
+		t.Fatalf("Fixture can't be created. error: %v", err)
+	}
+	handler := New(store)
+
+	serveRequest(t, handler, http.MethodGet, "/v1/keys/a", nil)
+	serveRequest(t, handler, http.MethodGet, "/v1/keys/b", nil)
+
+	recorder := serveRequest(t, handler, http.MethodGet, "/stats", nil)
+
+	response := recorder.Result()
+	defer response.Body.Close()
+
+	requireStatus(t, recorder, http.StatusOK)
+
+	expectedContentType := "application/json"
+	if contentType := response.Header.Get("Content-Type"); contentType != expectedContentType {
+		t.Fatalf("Content-Type. expected: %s, actual: %s", expectedContentType, contentType)
+	}
+
+	expected := statsResponse{
+		RequestsTotal:     2,
+		UserErrorsTotal:   1,
+		ServerErrorsTotal: 0,
+		Keys:              1,
+	}
+
+	var actual statsResponse
+	if err := json.NewDecoder(response.Body).Decode(&actual); err != nil {
+		t.Fatalf("can't decode JSON: %v", err)
+	}
+	if !reflect.DeepEqual(expected, actual) {
+		t.Fatalf("expected: %v, actual: %v", expected, actual)
+	}
+}

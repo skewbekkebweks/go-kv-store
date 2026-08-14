@@ -35,6 +35,12 @@ func newStore(now func() time.Time) *Store {
 	return &Store{data: make(map[string]Record), now: now}
 }
 
+func (s *Store) Len() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.data)
+}
+
 // Set returns true if the key was created and false if it was updated.
 func (s *Store) Set(key, value string, ttl time.Duration) (bool, error) {
 	if ttl < 0 {

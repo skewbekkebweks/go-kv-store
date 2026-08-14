@@ -7,6 +7,7 @@ import (
 	"log"
 	"net/http"
 	"strconv"
+	"sync/atomic"
 	"time"
 
 	"github.com/skewbekkebweks/go-kv-store/internal/kv"
@@ -20,7 +21,25 @@ const (
 )
 
 type api struct {
-	store *kv.Store
+	store   *kv.Store
+	metrics metrics
+}
+
+type metrics struct {
+	requestsTotal     atomic.Uint64
+	userErrorsTotal   atomic.Uint64
+	serverErrorsTotal atomic.Uint64
+}
+
+type statusResponse struct {
+	Status string `json:"status"`
+}
+
+type statsResponse struct {
+	RequestsTotal     uint64 `json:"requests_total"`
+	UserErrorsTotal   uint64 `json:"user_errors_total"`
+	ServerErrorsTotal uint64 `json:"server_errors_total"`
+	Keys              int    `json:"keys"`
 }
 
 type getKeyResponse struct {
@@ -81,6 +100,33 @@ func decodeBody[T any](w http.ResponseWriter, r *http.Request, body *T) error {
 	}
 
 	return nil
+}
+
+func (a *api) healthz(w http.ResponseWriter, r *http.Request) {
+	if err := writeJSON(w, http.StatusOK, statusResponse{
+		Status: "ok",
+	}); err != nil {
+		log.Printf("write success response: %v", err)
+	}
+}
+
+func (a *api) readyz(w http.ResponseWriter, r *http.Request) {
+	if err := writeJSON(w, http.StatusOK, statusResponse{
+		Status: "ready",
+	}); err != nil {
+		log.Printf("write success response: %v", err)
+	}
+}
+
+func (a *api) stats(w http.ResponseWriter, r *http.Request) {
+	if err := writeJSON(w, http.StatusOK, statsResponse{
+		RequestsTotal:     a.metrics.requestsTotal.Load(),
+		UserErrorsTotal:   a.metrics.userErrorsTotal.Load(),
+		ServerErrorsTotal: a.metrics.serverErrorsTotal.Load(),
+		Keys:              a.store.Len(),
+	}); err != nil {
+		log.Printf("write success response: %v", err)
+	}
 }
 
 func (a *api) getKey(w http.ResponseWriter, r *http.Request) {
@@ -259,13 +305,21 @@ func (a *api) getKeys(w http.ResponseWriter, r *http.Request) {
 }
 
 func New(store *kv.Store) http.Handler {
-	a := api{store: store}
+	a := api{store: store, metrics: metrics{}}
 	mux := http.NewServeMux()
+
+	mux.HandleFunc("GET /healthz", a.healthz)
+	mux.HandleFunc("GET /readyz", a.readyz)
+	mux.HandleFunc("GET /stats", a.stats)
 
 	mux.HandleFunc("GET /v1/keys/{key}", a.getKey)
 	mux.HandleFunc("PUT /v1/keys/{key}", a.putKey)
 	mux.HandleFunc("DELETE /v1/keys/{key}", a.deleteKey)
 	mux.HandleFunc("PATCH /v1/keys/{key}/expiration", a.patchKeyExpiration)
 	mux.HandleFunc("GET /v1/keys", a.getKeys)
-	return mux
+
+	handler := recoveryMiddleware(mux)
+	handler = loggingMiddleware(handler, &a.metrics)
+	handler = requestIDMiddleware(handler)
+	return handler
 }
